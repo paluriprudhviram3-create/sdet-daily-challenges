@@ -3,7 +3,38 @@ import { sdetChallenges } from '../src/generator.js';
 
 const token = process.env.GH_PAT || process.env.GITHUB_TOKEN;
 const owner = process.env.GITHUB_OWNER || 'paluriprudhviram3-create';
-const repo = 'sdet-daily-challenges';
+const repo = process.env.GITHUB_REPO || 'sdet-daily-challenges';
+const geminiKey = process.env.GEMINI_API_KEY;
+
+async function generateWithGemini(nextDayNumber) {
+  const dayId = `day-${String(nextDayNumber).padStart(3, '0')}`;
+  const prompt = `Generate a practical Java + Selenium + TestNG SDET coding challenge for ${dayId}.
+Return ONLY valid JSON (no markdown fences) with these exact keys:
+{
+  "id": "${dayId}",
+  "dayName": "Day ${nextDayNumber}",
+  "title": "Java Selenium ...",
+  "category": "Java Selenium ...",
+  "difficulty": "Intermediate or Advanced",
+  "tags": ["Java", "Selenium", "TestNG", "SDET"],
+  "description": "One sentence description",
+  "codeFilename": "HelperClass.java",
+  "testFilename": "FeatureTest.java",
+  "codeContent": "complete Java class source",
+  "testContent": "complete TestNG test class source",
+  "readmeContent": "markdown explanation"
+}`;
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${geminiKey}`;
+  const res = await axios.post(url, {
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: { responseMimeType: 'application/json' }
+  });
+
+  const text = res.data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!text) throw new Error('Empty response from Gemini API');
+  return JSON.parse(text);
+}
 
 async function run() {
   if (!token) {
@@ -11,7 +42,6 @@ async function run() {
     process.exit(1);
   }
 
-  // 1. Fetch existing challenges to determine next index
   let existing = [];
   try {
     const res = await axios.get(`https://api.github.com/repos/${owner}/${repo}/contents/challenges`, {
@@ -22,11 +52,23 @@ async function run() {
     console.log('No existing challenges directory found or error:', err.message);
   }
 
-  // Find first challenge that hasn't been pushed yet
-  const nextChallenge = sdetChallenges.find(c => !existing.includes(`${c.id}-${c.tags[0].toLowerCase()}`));
+  // Find first challenge from curated bank that hasn't been pushed yet
+  let nextChallenge = sdetChallenges.find(c => !existing.includes(`${c.id}-${c.tags[0].toLowerCase()}`));
+
+  // Fallback to Gemini API dynamic generation once static bank is exhausted
+  if (!nextChallenge && geminiKey) {
+    const javaDayNums = existing
+      .map(name => {
+        const match = name.match(/^day-(\d+)-java$/);
+        return match ? parseInt(match[1], 10) : 0;
+      });
+    const nextDayNum = Math.max(sdetChallenges.length, ...javaDayNums) + 1;
+    console.log(`Static bank exhausted. Generating day-${String(nextDayNum).padStart(3, '0')} via Gemini API...`);
+    nextChallenge = await generateWithGemini(nextDayNum);
+  }
 
   if (!nextChallenge) {
-    console.log('All configured challenges are already pushed.');
+    console.log('All configured challenges are already pushed. Add more to src/generator.js or set GEMINI_API_KEY secret.');
     return;
   }
 
